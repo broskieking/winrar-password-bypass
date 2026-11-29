@@ -272,10 +272,44 @@ def crack_stream(
     workload: int = 3,
     label: str = "gpu stream",
     mode: str = MODE_RAR5,
+    tap=None,
 ) -> tuple[Status, dict[str, str]]:
     args = ["-a", "0", hashfile, "--stdin", "--potfile-path", potfile, "-w", str(workload)]
-    status, _ = run(exe, args, stdin_lines=lines, quiet=quiet, label=label, force=force, mode=mode)
+    # hashcat 7.x dropped --stdin; stream through a temporary wordlist instead
+    import tempfile
+
+    handle = tempfile.NamedTemporaryFile("w", suffix=".candidates", delete=False,
+                                         encoding="utf-8", errors="replace")
+    try:
+        for line in lines:
+            if tap is not None:
+                tap(line)
+            handle.write(line)
+            handle.write("\n")
+        handle.close()
+        args = ["-a", "0", hashfile, handle.name, "--potfile-path", potfile,
+                "-w", str(workload)]
+        status, _ = run(exe, args, quiet=quiet, label=label, force=force, mode=mode)
+    finally:
+        try:
+            handle.close()
+        except Exception:
+            pass
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
     return status, read_potfile(potfile)
+
+
+def _tapped(lines, tap):
+    if tap is None:
+        return lines
+    def generator():
+        for line in lines:
+            tap(line)
+            yield line
+    return generator()
 
 
 def crack_mask(

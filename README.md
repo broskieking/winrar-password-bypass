@@ -49,6 +49,7 @@ $ python main.py crack secret.rar --auto --gpu --extract
 - [Internals](#internals)
 - [Case study](#case-study)
 - [Speed reality check](#speed-reality-check)
+- [Bypass, format by format](#bypass-format-by-format)
 - [Limits and what does not work](#limits-and-what-does-not-work)
 - [Development](#development)
 - [License](#license)
@@ -113,6 +114,7 @@ Optional, used when present:
 | `crack <archive...>` | staged attack: targeted, wordlist, mutations, mask |
 | `forensics <path>` | fingerprints, timeline, compression profile, duplicates |
 | `scan <path>` | find every archive under a tree and group identical targets |
+| `bypass <archive>` | format verdict, plus the ZipCrypto known-plaintext attack |
 | `bench <archive>` | measure this machine and print time-to-exhaustion tables |
 | `doctor` | environment check |
 
@@ -318,6 +320,53 @@ What that buys at 37 kH/s for RAR5:
 
 ZipCrypto at 2.5 M/s finishes `?l?l?l?l?l?l` in two minutes — that gap is why the format
 matters more than the hardware.
+
+## Bypass, format by format
+
+There is exactly one container in this repo where the password is not needed at all.
+
+| Container | Non-guessing attack | Status |
+|---|---|---|
+| ZIP + ZipCrypto | known plaintext, keys recovered | **implemented** (`main.py bypass`) |
+| ZIP + WinZip AES | none | password only |
+| RAR3 / RAR4 with encrypted headers | cheap verification, still guessing | hashcat `12500` |
+| RAR5 | none | password only |
+| 7z | none | password only |
+
+Why RAR5 has none: AES-256-CBC, key derived with PBKDF2-HMAC-SHA256 over a random 16-byte salt,
+per-file IV, 12-byte check value. Knowing plaintext (the vendored files inside an archive are
+public source) buys nothing: CBC needs the key, the key needs the password. WinRAR also
+password-mixes file checksums, so an unencrypted checksum cannot confirm content either.
+
+### The one that works
+
+Legacy ZIP with ZipCrypto has no key derivation function. The three internal keys advance per
+password byte, and 12 known plaintext bytes at a known offset are enough to solve for them
+without touching the password:
+
+```bash
+python main.py bypass vault.zip --known-plaintext known.txt --entry known.txt
+```
+
+```
+  ZipCrypto: known-plaintext attack is possible.
+  entry        known.txt
+  + archive decrypted without the password
+    keys        e0be8d5d 70bb3140 7e983fff
+    output      vault.decrypted.zip
+    entries     1
+```
+
+The rewritten archive opens with any password and the contents are byte-identical to the
+original — verified end to end. Requirements:
+
+- 12+ contiguous bytes that really sit inside the encrypted stream (12 minimum, 16+ comfortable);
+- those bytes at a known offset: `--offset N`, or `--scan-offsets 4096` to sweep;
+- the entry stored uncompressed, or the known bytes matching the *compressed* stream. For a
+  deflate entry your plaintext is not what the cipher sees.
+
+`bkcrack` is an external binary (`github.com/kimci86/bkcrack`); pass `--bkcrack PATH` or put it
+on `PATH`. Without `--known-plaintext`, `bypass` prints what is and is not possible and stops.
 
 ## Limits and what does not work
 

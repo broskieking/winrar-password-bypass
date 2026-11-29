@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
-from . import attacks, batch, crypto, engine, extract, formats, forensics, gpu, rar5, ui, zipcrypto
+from . import attacks, batch, bypass, crypto, engine, extract, formats, forensics, gpu, rar5, ui, zipcrypto
 from .formats import Target
 from .rar5 import ArchiveError
 
@@ -371,6 +371,59 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def cmd_bypass(args) -> int:
+    for line in bypass.explain(args.archive):
+        print(("  " + line) if line.startswith(" ") else ("  " + ui.bold(line)))
+
+    if not args.known_plaintext:
+        print()
+        print("  " + ui.dim("pass --known-plaintext FILE [--entry NAME] to run the "
+                            "ZipCrypto attack"))
+        return 0
+
+    archive = formats.open_archive(args.archive)
+    if not isinstance(archive, type(archive)) or not hasattr(archive, "encrypted_entries"):
+        ui.fail("unsupported container")
+        return 2
+    candidates = bypass.zipcrypto_candidates(archive) if hasattr(archive, "aes_target") else []
+    entry = args.entry or (candidates[0] if candidates else "")
+    if not entry:
+        ui.fail("no ZipCrypto entry found; pass --entry NAME")
+        return 2
+
+    ui.kv("entry", entry)
+    ui.kv("plaintext", args.known_plaintext)
+    ui.kv("bkcrack", bypass.find_bkcrack(args.bkcrack) or ui.red("not found"))
+    try:
+        if args.scan_offsets:
+            result = bypass.scan_offsets(args.archive, entry, args.known_plaintext,
+                                         maximum=args.scan_offsets, bkcrack=args.bkcrack)
+        else:
+            result = bypass.known_plaintext_attack(
+                args.archive, entry, args.known_plaintext, offset=args.offset,
+                bkcrack=args.bkcrack, output=args.output)
+    except bypass.BypassError as exc:
+        ui.fail(str(exc))
+        return 2
+
+    if result.ok:
+        ui.ok(result.message)
+        ui.kv("keys", result.keys or "-")
+        if result.output:
+            ui.kv("output", result.output)
+            try:
+                import zipfile
+
+                with zipfile.ZipFile(result.output) as zf:
+                    names = zf.namelist()
+                ui.kv("entries", "%d, extract with: unzip %s" % (len(names), result.output))
+            except Exception as exc:  # noqa: BLE001
+                ui.warn("could not open the result: %s" % exc)
+        return 0
+    ui.fail(result.message)
+    return 1
+
+
 def cmd_bench(args) -> int:
     archives = open_archives([args.archive])
     if not archives:
@@ -496,6 +549,15 @@ def cmd_crack(args) -> int:
 
     if not password:
         stages = build_stages(args, primary.archive.path, [a.path for a in archives])
+        if args.limit_candidates:
+            from itertools import islice
+
+            for stage in stages:
+                if stage.factory is not None:
+                    stage.factory = (lambda f=stage.factory, n=args.limit_candidates:
+                                     islice(f(), n))
+                    stage.total = min(stage.total, args.limit_candidates) if stage.total \
+                        else args.limit_candidates
         if not stages:
             ui.fail("no attack sources: pass --wordlist, --mask or --auto")
             return 2
@@ -510,6 +572,9 @@ def cmd_crack(args) -> int:
             rate = crypto.benchmark(primary.entry, rounds=5) * threads
             ui.kv("engine", "cpu x%d (~%s/s)" % (threads, ui.human_count(rate)))
 
+        tracer = ui.Tracer() if args.trace else None
+        if tracer is not None:
+            ui.kv("trace", "printing candidates as they are tested")
         cpu_engine = None
         if not gpu_exe:
             if primary.kind == "rar5":
@@ -532,6 +597,8 @@ def cmd_crack(args) -> int:
                     continue
                 ui.kv("eta", ui.human_time(keyspace / rate))
 
+            if tracer is not None and stage.kind == "wordlist" and gpu_exe:
+                ui.warn("hashcat reads this wordlist itself: no per-candidate trace for it")
             if gpu_exe and primary.hash_line:
                 target_file = write_target_hash(primary.hash_line)
                 if stage.kind == "wordlist":
@@ -546,13 +613,17 @@ def cmd_crack(args) -> int:
                     _, pot = gpu.crack_stream(
                         gpu_exe, target_file, POT_FILE, stage.factory(),
                         force=args.force, workload=args.workload, label=stage.label,
-                        mode=primary.mode)
+                        mode=primary.mode, tap=tracer)
                 password = pot.get(primary.hash_line)
                 if password and not target_matches(primary, password, args.sevenzip):
                     password = None
             else:
-                result = cpu_engine.crack(stage.factory(), total=stage.total,
-                                          label=stage.label, quiet=args.quiet)
+                candidates = (stage.factory() if stage.factory is not None
+                              else attacks.mask_iter(stage.mask, stage.custom))
+                result = cpu_engine.crack(candidates, total=stage.total,
+                                          label=stage.label,
+                                          quiet=args.quiet or tracer is not None,
+                                          trace=tracer)
                 tested += result.tested
                 if result.password:
                     if target_matches(primary, result.password, args.sevenzip):
@@ -714,9 +785,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_crack.add_argument("--extract", action="store_true")
     p_crack.add_argument("-o", "--output", metavar="DIR")
     p_crack.add_argument("--sevenzip", metavar="PATH")
+    p_crack.add_argument("--trace", action="store_true",
+                         help="print the candidates being tested")
+    p_crack.add_argument("--limit-candidates", type=int, metavar="N",
+                         help="stop generated streams (targeted, mutations) after N candidates")
     p_crack.add_argument("--json", action="store_true")
     p_crack.add_argument("-q", "--quiet", action="store_true")
     p_crack.set_defaults(func=cmd_crack)
+
+    p_bypass = sub.add_parser("bypass", help="known-plaintext attack (ZipCrypto) and format verdict")
+    p_bypass.add_argument("archive")
+    p_bypass.add_argument("--known-plaintext", metavar="FILE")
+    p_bypass.add_argument("--entry", metavar="NAME")
+    p_bypass.add_argument("--offset", type=int, default=0)
+    p_bypass.add_argument("--scan-offsets", type=int, metavar="N", help="try offsets 0..N")
+    p_bypass.add_argument("--bkcrack", metavar="PATH")
+    p_bypass.add_argument("-o", "--output", metavar="FILE")
+    p_bypass.set_defaults(func=cmd_bypass)
 
     p_bench = sub.add_parser("bench", help="measure this machine against the archive's format")
     p_bench.add_argument("archive")

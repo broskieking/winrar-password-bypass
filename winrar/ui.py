@@ -137,6 +137,24 @@ def human_bytes(n: float) -> str:
     return "%.1f TB" % n
 
 
+class Tracer:
+    """Print the candidate currently being tested, throttled to a readable rate."""
+
+    def __init__(self, per_second: float = 8.0):
+        self.interval = 1.0 / per_second if per_second else 0.0
+        self.last = 0.0
+        self.count = 0
+
+    def __call__(self, candidate: str) -> None:
+        self.count += 1
+        now = time.monotonic()
+        if now - self.last < self.interval:
+            return
+        self.last = now
+        text = candidate if len(candidate) <= 64 else candidate[:61] + "..."
+        print("  " + dim("trying ") + text)
+
+
 class Progress:
     """Single-line progress bar with rate and ETA. Degrades to periodic lines."""
 

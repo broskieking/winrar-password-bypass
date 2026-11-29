@@ -22,17 +22,17 @@ def _init_worker(salt: bytes, log2: int, check: bytes) -> None:
     _STATE["check"] = check
 
 
-def _work(batch: list[str]) -> tuple[str | None, int]:
+def _work(batch: list[str]) -> tuple[str | None, int, str]:
     salt = _STATE["salt"]
     log2 = _STATE["log2"]
     check = _STATE["check"]
     for password in batch:
         try:
             if crypto.pswcheck(password, salt, log2) == check:
-                return password, len(batch)
+                return password, len(batch), password
         except (ValueError, UnicodeEncodeError):
             continue
-    return None, len(batch)
+    return None, len(batch), batch[-1] if batch else ""
 
 
 @dataclass
@@ -86,6 +86,7 @@ class CpuEngine:
         total: int | None = None,
         label: str = "",
         quiet: bool = False,
+        trace=None,
     ) -> CrackResult:
         started = time.monotonic()
         stream = iter(candidates)
@@ -107,8 +108,10 @@ class CpuEngine:
         )
         try:
             batches = self._batches(stream, batch_size)
-            for found, size in pool.imap_unordered(_work, batches, chunksize=1):
+            for found, size, last in pool.imap_unordered(_work, batches, chunksize=1):
                 tested += size
+                if trace is not None:
+                    trace(last)
                 if progress:
                     progress.update(min(tested, total) if total else tested)
                 if found is not None:
