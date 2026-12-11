@@ -89,7 +89,7 @@ class Entry:
     def hashcat(self) -> str:
         if not self.encrypted:
             raise ArchiveError("entry is not encrypted: %s" % self.name)
-        return "$rar5$16$%s$%02d$%s$8$%s" % (
+        return "$rar5$16$%s$%d$%s$8$%s" % (
             self.salt.hex(),
             self.log2,
             self.iv.hex(),

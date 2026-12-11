@@ -46,6 +46,31 @@ class CrackResult:
         return self.tested / max(self.elapsed, 1e-9)
 
 
+def load_resume(resume_path: str | None, stage: str) -> int:
+    """How many candidates a previous run of this stage already tested."""
+    if not resume_path or not os.path.exists(resume_path):
+        return 0
+    try:
+        with open(resume_path, "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+        if state.get("stage") != stage:
+            return 0
+        return int(state.get("done", 0))
+    except (OSError, ValueError):
+        return 0
+
+
+def save_resume(resume_path: str | None, done: int, stage: str) -> None:
+    if not resume_path:
+        return
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(resume_path)), exist_ok=True)
+        with open(resume_path, "w", encoding="utf-8") as fh:
+            json.dump({"stage": stage, "done": done, "updated": time.time()}, fh)
+    except OSError:
+        pass
+
+
 class CpuEngine:
     def __init__(self, entry: Entry, threads: int | None = None, resume_path: str | None = None):
         if not entry.encrypted:
@@ -57,26 +82,10 @@ class CpuEngine:
     # -- resume -----------------------------------------------------------
 
     def _load_resume(self, stage: str) -> int:
-        if not self.resume_path or not os.path.exists(self.resume_path):
-            return 0
-        try:
-            with open(self.resume_path, "r", encoding="utf-8") as fh:
-                state = json.load(fh)
-            if state.get("stage") != stage:
-                return 0
-            return int(state.get("done", 0))
-        except (OSError, ValueError):
-            return 0
+        return load_resume(self.resume_path, stage)
 
     def _save_resume(self, done: int, stage: str) -> None:
-        if not self.resume_path:
-            return
-        try:
-            os.makedirs(os.path.dirname(os.path.abspath(self.resume_path)), exist_ok=True)
-            with open(self.resume_path, "w", encoding="utf-8") as fh:
-                json.dump({"stage": stage, "done": done, "updated": time.time()}, fh)
-        except OSError:
-            pass
+        save_resume(self.resume_path, done, stage)
 
     # -- main loop --------------------------------------------------------
 

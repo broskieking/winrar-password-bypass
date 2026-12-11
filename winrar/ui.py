@@ -164,6 +164,7 @@ class Progress:
         self.stream = stream or sys.stdout
         self.started = time.monotonic()
         self.last_draw = 0.0
+        self.last_print = 0.0
         self.last_count = 0
         self.last_time = self.started
         self._drawn = False
@@ -180,9 +181,10 @@ class Progress:
             self.last_count = done
             self.last_time = now
         if not _TTY:
-            if force or now - self.last_draw >= 5:
-                pct = ("%.1f%%" % (100.0 * done / self.total)) if self.total else ""
-                print("  %s %s %s/s" % (self.label, human_count(done), human_count(rate)))
+            if force or now - self.last_print >= 5:
+                self.last_print = now
+                pct = (" %.1f%%" % (100.0 * done / self.total)) if self.total else ""
+                print("  %s %s%s %s/s" % (self.label, human_count(done), pct, human_count(rate)))
             return
         bar = ""
         if self.total:

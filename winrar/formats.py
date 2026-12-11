@@ -5,14 +5,16 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from . import rar5, sevenzip, ziparchive
+from . import rar4, rar5, sevenzip, ziparchive
 from .rar5 import ArchiveError
 
 RAR5_SIG = b"Rar!\x1a\x07\x01\x00"
+RAR4_SIG = b"Rar!\x1a\x07\x00"
 ZIP_SIG = b"PK\x03\x04"
 SEVENZIP_SIG = b"7z\xbc\xaf\x27\x1c"
 
 MODE_RAR5 = "13000"
+MODE_RAR3 = "12500"
 MODE_SEVENZIP = "11600"
 MODE_ZIP_AES = "13600"
 
@@ -22,6 +24,8 @@ def sniff(path: str) -> str:
         head = fh.read(8)
     if head.startswith(RAR5_SIG):
         return "RAR5"
+    if head.startswith(RAR4_SIG):
+        return "RAR4"
     if head.startswith(SEVENZIP_SIG):
         return "7Z"
     if head.startswith(ZIP_SIG):
@@ -33,6 +37,8 @@ def open_archive(path: str):
     kind = sniff(path)
     if kind == "RAR5":
         return rar5.Archive.open(path)
+    if kind == "RAR4":
+        return rar4.Rar4Archive(path)
     if kind == "7Z":
         return sevenzip.SevenZipArchive(path)
     if kind == "ZIP":
@@ -43,6 +49,8 @@ def open_archive(path: str):
 def mode_for(archive) -> str | None:
     if isinstance(archive, rar5.Archive):
         return MODE_RAR5
+    if isinstance(archive, rar4.Rar4Archive):
+        return MODE_RAR3
     if isinstance(archive, sevenzip.SevenZipArchive):
         return MODE_SEVENZIP
     if isinstance(archive, ziparchive.ZipArchive):
@@ -55,6 +63,8 @@ def mode_for(archive) -> str | None:
 def crypto_label(archive) -> str:
     if isinstance(archive, rar5.Archive):
         return "AES-256 RAR5 (PBKDF2-HMAC-SHA256)"
+    if isinstance(archive, rar4.Rar4Archive):
+        return "AES-128 RAR3 (SHA-1 KDF)" + (", encrypted headers" if archive.headers_encrypted else "")
     if isinstance(archive, sevenzip.SevenZipArchive):
         target = archive.hash_target()
         if target and "unsupported" in target:
@@ -72,6 +82,8 @@ def kdf_label(archive) -> str:
             return "-"
         entry = targets[0]
         return "%d iterations (log2=%d)" % (entry.iterations, entry.log2)
+    if isinstance(archive, rar4.Rar4Archive):
+        return "SHA-1, 2^18 rounds (RAR3)"
     if isinstance(archive, sevenzip.SevenZipArchive):
         target = archive.hash_target()
         if not target or "unsupported" in target:
@@ -91,6 +103,11 @@ def salt_label(archive) -> str:
     if isinstance(archive, rar5.Archive):
         targets = archive.unique_targets()
         return targets[0].salt.hex() if targets else "-"
+    if isinstance(archive, rar4.Rar4Archive):
+        if archive.headers_encrypted:
+            return "in archive trailer (encrypted headers)"
+        target = archive.smallest_target()
+        return target.salt.hex() if target else "-"
     if isinstance(archive, sevenzip.SevenZipArchive):
         target = archive.hash_target()
         if not target or "unsupported" in target:
@@ -105,6 +122,8 @@ def salt_label(archive) -> str:
 def format_label(archive) -> str:
     if isinstance(archive, rar5.Archive):
         return "RAR5"
+    if isinstance(archive, rar4.Rar4Archive):
+        return "RAR4"
     if isinstance(archive, sevenzip.SevenZipArchive):
         return archive.format_label
     if isinstance(archive, ziparchive.ZipArchive):
@@ -143,6 +162,12 @@ def pick_target(archive) -> Target | None:
         if not entry:
             return None
         return Target(archive, entry, MODE_RAR5, entry.hashcat, "rar5")
+    if isinstance(archive, rar4.Rar4Archive):
+        lines = archive.hashes()
+        if not lines:
+            return None
+        entry = None if archive.headers_encrypted else archive.smallest_target()
+        return Target(archive, entry, MODE_RAR3, lines[0], "rar3")
     if isinstance(archive, sevenzip.SevenZipArchive):
         target = archive.hash_target()
         if not target or "unsupported" in target:

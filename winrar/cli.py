@@ -589,7 +589,8 @@ def cmd_crack(args) -> int:
             elif primary.kind == "zipcrypto":
                 cpu_engine = zipcrypto.ZipCryptoEngine(
                     primary.entry.header12, primary.entry.check_byte, args.threads,
-                    entry=primary.entry, path=primary.archive.path)
+                    entry=primary.entry, path=primary.archive.path,
+                    resume_path=args.resume)
 
         for stage in stages:
             print()

@@ -228,6 +228,16 @@ def run(
             if match:
                 status.mask = match.group(1).strip()
                 continue
+            match = _RE_STATUS.match(line)
+            if match:
+                status.state = match.group(1).strip()
+                continue
+            match = _RE_RESTORE.match(line)
+            if match:
+                # restore point is a finer-grained counter than Progress in some runs
+                if not status.done:
+                    status.done = int(match.group(1))
+                continue
             if _RE_ERROR.match(line) and "WARN" not in line:
                 status.errors.append(line.strip())
                 if not quiet:

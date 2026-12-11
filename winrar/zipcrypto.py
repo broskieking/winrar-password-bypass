@@ -121,10 +121,11 @@ class ZipCryptoEngine:
     """Same surface as engine.CpuEngine, different cipher."""
 
     def __init__(self, header12: bytes, expected: int, threads: int | None = None,
-                 entry=None, path: str | None = None):
+                 entry=None, path: str | None = None, resume_path: str | None = None):
         self.header12 = header12
         self.expected = expected
         self.threads = threads or os.cpu_count() or 4
+        self.resume_path = resume_path
         self.full = None
         if entry is not None and path is not None:
             self.full = {
@@ -145,14 +146,21 @@ class ZipCryptoEngine:
         quiet: bool = False,
         trace=None,
     ) -> ZipResult:
-        from . import ui
+        from . import engine, ui
 
         started = time.monotonic()
-        batch_size = max(self.threads * 4096, 8192)
-        tested = 0
-        progress = ui.Progress(total, label or "zipcrypto", stream=None) if not quiet else None
+        stream = iter(candidates)
+        done = engine.load_resume(self.resume_path, label)
+        if done:
+            if not quiet:
+                ui.warn("resuming after %s candidates" % ui.human_count(done))
+            stream = islice(stream, done, None)
         if trace is not None:
-            candidates = _traced(candidates, trace)
+            stream = _traced(stream, trace)
+
+        batch_size = max(self.threads * 4096, 8192)
+        tested = done
+        progress = ui.Progress(total, label or "zipcrypto", stream=None) if not quiet else None
 
         pool = mp.Pool(
             processes=self.threads,
@@ -161,24 +169,27 @@ class ZipCryptoEngine:
                        "full": self.full},),
         )
         try:
-            for found, size in pool.imap_unordered(_work, self._batches(candidates, batch_size),
+            for found, size in pool.imap_unordered(_work, self._batches(stream, batch_size),
                                                    chunksize=1):
                 tested += size
                 if progress:
                     progress.update(min(tested, total) if total else tested)
                 if found is not None:
                     pool.terminate()
+                    engine.save_resume(self.resume_path, tested, label)
                     return ZipResult(found, tested, time.monotonic() - started)
             pool.close()
         except KeyboardInterrupt:
             pool.terminate()
+            engine.save_resume(self.resume_path, tested, label)
             if progress:
-                progress.finish(ui.yellow("interrupted"))
+                progress.finish(ui.yellow("interrupted, state saved"))
             return ZipResult(None, tested, time.monotonic() - started)
         finally:
             pool.join()
         if progress:
             progress.finish()
+        engine.save_resume(self.resume_path, tested, label)
         return ZipResult(None, tested, time.monotonic() - started)
 
     @staticmethod

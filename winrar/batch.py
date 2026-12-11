@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from typing import Any
 
 from . import formats
 from .rar5 import ArchiveError
@@ -14,7 +15,7 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 @dataclass
 class Discovered:
     path: str
-    archive: Archive | None = None
+    archive: Any | None = None       # rar5.Archive | ZipArchive | SevenZipArchive
     error: str | None = None
 
     @property

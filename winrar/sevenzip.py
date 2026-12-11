@@ -9,6 +9,7 @@ from __future__ import annotations
 import lzma
 import os
 import struct
+import zlib
 from dataclasses import dataclass, field
 
 from .rar5 import ArchiveError
@@ -188,6 +189,49 @@ def aes_properties(props: bytes) -> tuple[int, bytes, bytes]:
     return cycles, salt, iv
 
 
+def _lzma2_dict_size(prop: int) -> int:
+    """Decode the single LZMA2 property byte into a dictionary size."""
+    if prop > 40:
+        raise ArchiveError("bad LZMA2 dictionary property")
+    if prop == 40:
+        return 0xFFFFFFFF
+    return (2 | (prop & 1)) << (prop // 2 + 11)
+
+
+def _decode_coder(coder: "Coder", data: bytes, expected: int) -> bytes:
+    """Inflate a single-coder encoded 7z header (COPY, LZMA1, LZMA2 or DEFLATE)."""
+    codec_id = coder.codec_id
+    if codec_id == COPY_ID:
+        return data[:expected] if expected else data
+    if codec_id == DEFLATE_ID:
+        try:
+            return zlib.decompressobj(-15).decompress(data, expected or 0)
+        except zlib.error as exc:
+            raise ArchiveError("could not inflate the 7z header (deflate): %s" % exc)
+    if codec_id == LZMA1_ID:
+        props = coder.properties
+        if len(props) < 5:
+            raise ArchiveError("lzma properties truncated")
+        dict_size = int.from_bytes(props[1:5], "little") or (1 << 24)
+        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": dict_size,
+                    "lc": props[0] % 9, "lp": (props[0] // 9) % 5, "pb": props[0] // 45}]
+    elif codec_id == LZMA2_ID:
+        prop = coder.properties[0] if coder.properties else 40
+        filters = [{"id": lzma.FILTER_LZMA2, "dict_size": _lzma2_dict_size(prop)}]
+    else:
+        raise ArchiveError("encoded header uses unsupported coder 0x%s" % codec_id.hex())
+
+    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters)
+    try:
+        if expected:
+            return decoder.decompress(data, max_length=expected)
+        return decoder.decompress(data)
+    except lzma.LZMAError:
+        if decoder.eof or decoder.needs_input:
+            raise ArchiveError("could not inflate the 7z header")
+        return decoder.decompress(b"", max_length=expected or 1)
+
+
 class SevenZipArchive:
     format = "7Z"
 
@@ -229,24 +273,8 @@ class SevenZipArchive:
         offset = self.position_after_header + streams["pack_pos"]
         data = blob[offset:offset + size]
         coder = folder.coders[0]
-        if coder.codec_id != LZMA1_ID:
-            raise ArchiveError("encoded header uses unsupported coder")
-        props = coder.properties
-        if len(props) < 5:
-            raise ArchiveError("lzma properties truncated")
-        dict_size = int.from_bytes(props[1:5], "little") or (1 << 24)
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": dict_size,
-                    "lc": props[0] % 9, "lp": (props[0] // 9) % 5, "pb": props[0] // 45}]
         expected = folder.unpack_sizes[-1] if folder.unpack_sizes else 0
-        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters)
-        try:
-            if expected:
-                return decoder.decompress(data, max_length=expected)
-            return decoder.decompress(data)
-        except lzma.LZMAError:
-            if decoder.eof or decoder.needs_input:
-                raise ArchiveError("could not inflate the 7z header")
-            return decoder.decompress(b"", max_length=expected or 1)
+        return _decode_coder(coder, data, expected)
 
     def _parse_header(self, reader: Reader, blob: bytes, base: int) -> None:
         kind = reader.byte()

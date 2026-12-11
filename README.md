@@ -1,6 +1,6 @@
 # WinRaR Password Bypass
 
-**One toolkit for password-protected archives: RAR5, ZIP (ZipCrypto and WinZip AES), and 7z.**
+**One toolkit for password-protected archives: RAR5, RAR4, ZIP (ZipCrypto and WinZip AES), and 7z.**
 
 Reads the encryption parameters straight out of the container headers, drives hashcat when a
 GPU is available, falls back to a multiprocess CPU engine when it is not, verifies every hit
@@ -61,6 +61,7 @@ $ python main.py crack secret.rar --auto --gpu --extract
 | Container | Detection | Crack engine | hashcat mode | Local verifier |
 |---|---|---|---|---|
 | RAR5 | header block chain | CPU or GPU | `13000` | PBKDF2 pswcheck, ~10 ms |
+| RAR4 (RAR 2.9/3.x) | header block chain | GPU | `12500` | — (needs AES) |
 | ZIP + ZipCrypto | central directory | **CPU, ~2.5 M guesses/s** | — (no KDF to attack) | header byte + inflate + CRC |
 | ZIP + WinZip AES | `0x9901` extra field | GPU | `13600` | 7-Zip test on the hit |
 | 7z + 7zAES | header property tree | GPU | `11600` | 7-Zip test on the hit |
@@ -69,7 +70,11 @@ ZipCrypto has no key derivation function: three 32-bit keys advance per password
 pure-Python engine beats waiting for a GPU round-trip, and masks on short passwords become
 realistic. RAR5 and 7z are deliberately slow by design, so they lean on hashcat.
 
-RAR4 is detected and refused with the mode you actually want (`12500` + `rar2john`).
+RAR4 hash extraction is built in for both modes: `-hp` encrypted headers emit
+`$RAR3$*0*<salt>*<data>` (salt and verifier read from the archive trailer), and `-p`
+encrypted file data emits `$RAR3$*1*…`. There is no local verifier because RAR3 uses an
+AES-128 / SHA-1 KDF with no cheap check value, so cracking goes through hashcat `12500`.
+7z header streams compressed with COPY, LZMA1, LZMA2 or DEFLATE are all inflated for inspection.
 
 ## Install
 
@@ -118,7 +123,9 @@ Optional, used when present:
 | `bench <archive>` | measure this machine and print time-to-exhaustion tables |
 | `doctor` | environment check |
 
-`info`, `hash`, `scan`, `forensics` and `crack` all take `--json`.
+`info`, `hash`, `scan`, `forensics` and `crack` all take `--json`. With `--json` the
+reporting commands print **only** JSON on stdout (no human tables), so the output pipes
+straight into `jq`. The CLI also runs as a module: `python -m winrar <command>`.
 
 ### Per format
 
@@ -377,7 +384,8 @@ Deliberate limits, reported instead of guessed at:
 - 7z streams larger than 8 MiB, and AES zip entries larger than 4 MiB, exceed hashcat's hook
   buffers; the tool reports the size instead of emitting a hash that cannot verify.
 - ZipCrypto has no hashcat format here: the CPU engine is faster anyway.
-- RAR4 needs hashcat mode `12500` and `rar2john`.
+- RAR4 `-p` streams over 8 MiB are reported instead of hashed, like 7z. RAR4 cracking is
+  GPU-only (hashcat `12500`): there is no local AES verifier.
 
 Things that never work:
 
@@ -398,6 +406,29 @@ pip install .                               # installs the `winrar-bypass` comma
 
 Every fixture is generated from the four shipped samples, so the suite is deterministic and
 never needs anyone else's archive.
+
+## Changelog
+
+### 1.3.0
+
+- **RAR4 (RAR 2.9/3.x) support.** Detected and parsed; emits hashcat `12500` `$RAR3$`
+  hashes for both encrypted-headers (`-hp`, type 0) and encrypted-file-data (`-p`, type 1)
+  archives. Type 0 reproduces the public hashcat example hash byte-for-byte.
+- **7z encoded headers** compressed with COPY, LZMA2 or DEFLATE now inflate too (not only LZMA1).
+- `--resume` now works for the ZipCrypto CPU engine, not just RAR5.
+- `python -m winrar` runs the CLI.
+- Reporting commands emit pure JSON under `--json` (pipeable to `jq`).
+
+### 1.2.1 (fixes)
+
+- Fixed a crash when cracking ZipCrypto on the CPU (`crack` passed an unsupported `trace=`
+  argument); `--trace` now works on that path.
+- `read_wordlist` actually skips UTF-8/UTF-16 BOMs instead of leaking them into the first word.
+- `bypass` and `hash` used self-satisfying `isinstance` checks; replaced with real type checks
+  and clear messages.
+- `ui.Progress` now prints periodic lines in non-TTY output (it was silent before).
+- RAR5 hashcat line no longer zero-pads the KDF log value.
+- 7z format label shows `AES` instead of the raw coder id.
 
 ## License
 
