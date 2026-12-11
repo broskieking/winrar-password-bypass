@@ -10,14 +10,16 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
-from . import attacks, batch, bypass, crypto, engine, extract, formats, forensics, gpu, rar5, ui, zipcrypto
+from . import (attacks, batch, bypass, crypto, engine, extract, formats, forensics, gpu, rar5,
+               ui, ziparchive, zipcrypto)
+from . import __version__
 from .formats import Target
 from .rar5 import ArchiveError
 
 POT_DIR = os.path.join(os.path.expanduser("~"), ".winrar-bypass")
 POT_FILE = os.path.join(POT_DIR, "potfile")
 DEFAULT_MASK_HOURS = 12.0
-VERSION = "1.2.0"
+VERSION = __version__
 
 
 # ------------------------------------------------------------------ potfile
@@ -154,38 +156,39 @@ def cmd_info(args) -> int:
         return 2
     payload = []
     for archive in archives:
-        ui.title(os.path.basename(archive.path))
         entries = [e for e in archive if not getattr(e, "is_dir", False)]
-        targets = archive.unique_targets() if hasattr(archive, "unique_targets") else []
-        ui.kv("path", archive.path)
-        ui.kv("format", formats.format_label(archive))
-        ui.kv("files", "%d  (%s unpacked)" % (len(entries), ui.human_bytes(archive.total_size)))
-        ui.kv("headers", ui.yellow("encrypted") if getattr(archive, "headers_encrypted", False)
-               else "readable")
-        ui.kv("crypto", formats.crypto_label(archive))
-        if archive.encrypted_entries:
-            ui.kv("kdf", formats.kdf_label(archive))
-            ui.kv("salt", formats.salt_label(archive)[:64])
-            ui.kv("targets", "%d encrypted file(s)" % len(archive.encrypted_entries))
-        rows = []
-        for entry in entries:
-            marker = "yes" if getattr(entry, "encrypted", False) else "-"
-            rows.append([
-                marker,
-                ui.human_bytes(getattr(entry, "size", 0)),
-                getattr(entry, "method_name", "-"),
-                getattr(entry, "name", "?"),
-            ])
-        limit = len(rows) if args.all else min(len(rows), args.limit)
-        print()
-        ui.table(["enc", "size", "method", "name"], rows[:limit], right=(1,))
-        if limit < len(rows):
-            print("  " + ui.dim("... %d more (use --all)" % (len(rows) - limit)))
+        if not args.json:
+            ui.title(os.path.basename(archive.path))
+            ui.kv("path", archive.path)
+            ui.kv("format", formats.format_label(archive))
+            ui.kv("files", "%d  (%s unpacked)" % (len(entries), ui.human_bytes(archive.total_size)))
+            ui.kv("headers", ui.yellow("encrypted") if getattr(archive, "headers_encrypted", False)
+                   else "readable")
+            ui.kv("crypto", formats.crypto_label(archive))
+            if archive.encrypted_entries:
+                ui.kv("kdf", formats.kdf_label(archive))
+                ui.kv("salt", formats.salt_label(archive)[:64])
+                ui.kv("targets", "%d encrypted file(s)" % len(archive.encrypted_entries))
+            rows = []
+            for entry in entries:
+                marker = "yes" if getattr(entry, "encrypted", False) else "-"
+                rows.append([
+                    marker,
+                    ui.human_bytes(getattr(entry, "size", 0)),
+                    getattr(entry, "method_name", "-"),
+                    getattr(entry, "name", "?"),
+                ])
+            limit = len(rows) if args.all else min(len(rows), args.limit)
+            print()
+            ui.table(["enc", "size", "method", "name"], rows[:limit], right=(1,))
+            if limit < len(rows):
+                print("  " + ui.dim("... %d more (use --all)" % (len(rows) - limit)))
         hashes = []
         try:
             hashes = archive.hashes()
         except ArchiveError as exc:
-            ui.warn(str(exc))
+            if not args.json:
+                ui.warn(str(exc))
         payload.append({
             "path": archive.path,
             "format": formats.format_label(archive),
@@ -215,7 +218,7 @@ def cmd_hash(args) -> int:
             ui.fail("%s: %s" % (os.path.basename(archive.path), exc))
             continue
         if not hashes:
-            if isinstance(archive, type(archives[0])) and formats.crypto_label(archive).startswith("ZipCrypto"):
+            if isinstance(archive, ziparchive.ZipArchive) and archive.zipcrypto_target() is not None:
                 ui.warn("%s is ZipCrypto: no hash needed, use `crack` (it runs on the CPU)"
                         % os.path.basename(archive.path))
             else:
@@ -279,43 +282,44 @@ def cmd_forensics(args) -> int:
     if not reports:
         return 1
 
-    for report in reports:
-        ui.title(os.path.basename(report.path))
-        ui.kv("format", report.format)
-        ui.kv("size", "%s on disk, %s unpacked, %d files"
-              % (ui.human_bytes(report.bytes_total), ui.human_bytes(report.bytes_unpacked),
-                 report.files))
-        ui.kv("crypto", report.crypto)
-        if report.encrypted_files:
-            ui.kv("kdf", report.kdf)
-            ui.kv("salt", report.salt[:64])
-        if report.timeline:
-            ui.kv("timeline", "%s .. %s (%.1f days)"
-                  % (report.timeline["earliest"], report.timeline["latest"],
-                     report.timeline["span_days"]))
-        if report.largest:
-            ui.kv("largest", "%s (%s)" % (report.largest[0][:44], ui.human_bytes(report.largest[1])))
-        profile = ", ".join("%s x%d" % (name, count) for name, count in
-                            sorted(report.compression.items(), key=lambda kv: -kv[1])[:4])
-        if profile:
-            ui.kv("methods", profile)
-        ui.kv("bytes fp", report.byte_fingerprint[:32])
-        ui.kv("payload fp", report.payload_fingerprint[:32])
-        for note in report.notes:
-            ui.warn(note)
-        if report.duplicates:
-            ui.warn("duplicate entries: " + ", ".join(report.duplicates[:4]))
+    if not args.json:
+        for report in reports:
+            ui.title(os.path.basename(report.path))
+            ui.kv("format", report.format)
+            ui.kv("size", "%s on disk, %s unpacked, %d files"
+                  % (ui.human_bytes(report.bytes_total), ui.human_bytes(report.bytes_unpacked),
+                     report.files))
+            ui.kv("crypto", report.crypto)
+            if report.encrypted_files:
+                ui.kv("kdf", report.kdf)
+                ui.kv("salt", report.salt[:64])
+            if report.timeline:
+                ui.kv("timeline", "%s .. %s (%.1f days)"
+                      % (report.timeline["earliest"], report.timeline["latest"],
+                         report.timeline["span_days"]))
+            if report.largest:
+                ui.kv("largest", "%s (%s)" % (report.largest[0][:44], ui.human_bytes(report.largest[1])))
+            profile = ", ".join("%s x%d" % (name, count) for name, count in
+                                sorted(report.compression.items(), key=lambda kv: -kv[1])[:4])
+            if profile:
+                ui.kv("methods", profile)
+            ui.kv("bytes fp", report.byte_fingerprint[:32])
+            ui.kv("payload fp", report.payload_fingerprint[:32])
+            for note in report.notes:
+                ui.warn(note)
+            if report.duplicates:
+                ui.warn("duplicate entries: " + ", ".join(report.duplicates[:4]))
 
-    if len(reports) > 1:
-        groups = forensics.compare(reports)
-        print()
-        ui.section("relationships")
-        for group in groups["identical"]:
-            print("  " + ui.green("identical bytes") + "  "
-                  + ", ".join(os.path.basename(p) for p in group))
-        for group in groups["repacks"]:
-            print("  " + ui.yellow("same payload, different archive") + "  "
-                  + ", ".join(os.path.basename(p) for p in group))
+        if len(reports) > 1:
+            groups = forensics.compare(reports)
+            print()
+            ui.section("relationships")
+            for group in groups["identical"]:
+                print("  " + ui.green("identical bytes") + "  "
+                      + ", ".join(os.path.basename(p) for p in group))
+            for group in groups["repacks"]:
+                print("  " + ui.yellow("same payload, different archive") + "  "
+                      + ", ".join(os.path.basename(p) for p in group))
 
     if args.json:
         print(json.dumps([report.to_dict() for report in reports], indent=2))
@@ -333,30 +337,31 @@ def cmd_scan(args) -> int:
         for item in group.archives:
             group_index[item.path] = index
 
-    ui.title("scan: %s" % args.path)
-    rows = []
-    for item in items:
-        if item.ok:
-            archive = item.archive
-            rows.append([
-                os.path.basename(item.path),
-                str(group_index.get(item.path, "-")),
-                "enc" if archive.encrypted_entries else "open",
-                formats.format_label(archive),
-                str(len(archive)),
-                ui.human_bytes(archive.total_size),
-            ])
-        else:
-            rows.append([os.path.basename(item.path), "-", "skip", "-", "-", item.error[:40]])
-    ui.table(["archive", "group", "state", "format", "files", "size"], rows, right=(4, 5))
+    if not args.json:
+        ui.title("scan: %s" % args.path)
+        rows = []
+        for item in items:
+            if item.ok:
+                archive = item.archive
+                rows.append([
+                    os.path.basename(item.path),
+                    str(group_index.get(item.path, "-")),
+                    "enc" if archive.encrypted_entries else "open",
+                    formats.format_label(archive),
+                    str(len(archive)),
+                    ui.human_bytes(archive.total_size),
+                ])
+            else:
+                rows.append([os.path.basename(item.path), "-", "skip", "-", "-", item.error[:40]])
+        ui.table(["archive", "group", "state", "format", "files", "size"], rows, right=(4, 5))
 
-    if len(groups) > 1:
-        print()
-        ui.section("groups (one crack covers every archive in a group)")
-        for index, group in enumerate(groups, start=1):
-            names = ", ".join(os.path.basename(a.path) for a in group.archives[:4])
-            more = "" if len(group.archives) <= 4 else " +%d" % (len(group.archives) - 4)
-            print("  " + ui.bold("G%d" % index) + "  " + names + more)
+        if len(groups) > 1:
+            print()
+            ui.section("groups (one crack covers every archive in a group)")
+            for index, group in enumerate(groups, start=1):
+                names = ", ".join(os.path.basename(a.path) for a in group.archives[:4])
+                more = "" if len(group.archives) <= 4 else " +%d" % (len(group.archives) - 4)
+                print("  " + ui.bold("G%d" % index) + "  " + names + more)
 
     if args.json:
         print(json.dumps([{
@@ -382,10 +387,11 @@ def cmd_bypass(args) -> int:
         return 0
 
     archive = formats.open_archive(args.archive)
-    if not isinstance(archive, type(archive)) or not hasattr(archive, "encrypted_entries"):
-        ui.fail("unsupported container")
+    if not isinstance(archive, ziparchive.ZipArchive):
+        ui.fail("known-plaintext attack only applies to ZIP (ZipCrypto); %s is %s"
+                % (os.path.basename(args.archive), formats.format_label(archive)))
         return 2
-    candidates = bypass.zipcrypto_candidates(archive) if hasattr(archive, "aes_target") else []
+    candidates = bypass.zipcrypto_candidates(archive)
     entry = args.entry or (candidates[0] if candidates else "")
     if not entry:
         ui.fail("no ZipCrypto entry found; pass --entry NAME")

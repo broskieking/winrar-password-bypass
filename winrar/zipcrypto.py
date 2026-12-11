@@ -99,6 +99,13 @@ def _work(batch: list[str]) -> tuple[str | None, int]:
     return None, len(batch)
 
 
+def _traced(candidates: Iterable[str], trace) -> Iterator[str]:
+    """Yield each candidate after reporting it, so --trace works on the CPU path."""
+    for candidate in candidates:
+        trace(candidate)
+        yield candidate
+
+
 @dataclass
 class ZipResult:
     password: str | None
@@ -136,6 +143,7 @@ class ZipCryptoEngine:
         total: int | None = None,
         label: str = "",
         quiet: bool = False,
+        trace=None,
     ) -> ZipResult:
         from . import ui
 
@@ -143,6 +151,8 @@ class ZipCryptoEngine:
         batch_size = max(self.threads * 4096, 8192)
         tested = 0
         progress = ui.Progress(total, label or "zipcrypto", stream=None) if not quiet else None
+        if trace is not None:
+            candidates = _traced(candidates, trace)
 
         pool = mp.Pool(
             processes=self.threads,

@@ -274,7 +274,6 @@ def crack_stream(
     mode: str = MODE_RAR5,
     tap=None,
 ) -> tuple[Status, dict[str, str]]:
-    args = ["-a", "0", hashfile, "--stdin", "--potfile-path", potfile, "-w", str(workload)]
     # hashcat 7.x dropped --stdin; stream through a temporary wordlist instead
     import tempfile
 
@@ -300,16 +299,6 @@ def crack_stream(
         except OSError:
             pass
     return status, read_potfile(potfile)
-
-
-def _tapped(lines, tap):
-    if tap is None:
-        return lines
-    def generator():
-        for line in lines:
-            tap(line)
-            yield line
-    return generator()
 
 
 def crack_mask(

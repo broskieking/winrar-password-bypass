@@ -31,19 +31,20 @@ COMMON_EXTRA = ["_", "-", ".", "$"]
 # ------------------------------------------------------------------ wordlists
 
 def read_wordlist(path: str) -> Iterator[str]:
-    """Stream a wordlist, tolerating encodings and stray whitespace."""
+    """Stream a wordlist, tolerating encodings, BOMs and stray whitespace."""
     with open(path, "rb") as fh:
-        raw = fh.read(3)
-        if raw == b"\xef\xbb\xbf":
-            fh.seek(3)
-        elif raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
-            fh.seek(0)
-    errors = ["utf-8", "latin-1"]
-    for encoding in errors:
+        bom = fh.read(2)
+    if bom in (b"\xff\xfe", b"\xfe\xff"):
+        encodings = ["utf-16"]            # the BOM also selects endianness
+    elif bom == b"\xef\xbb":
+        encodings = ["utf-8-sig"]         # strips the UTF-8 BOM for us
+    else:
+        encodings = ["utf-8", "latin-1"]
+    for encoding in encodings:
         try:
             with open(path, "r", encoding=encoding, errors="strict") as fh:
                 for line in fh:
-                    word = line.rstrip("\r\n")
+                    word = line.rstrip("\r\n").lstrip("﻿")
                     if word:
                         yield word
             return

@@ -468,7 +468,8 @@ class SevenZipArchive:
     @property
     def format_label(self) -> str:
         label = "7Z %d.%d" % self.version
-        kinds = {CODER_NAME.get(CODER_KIND.get(c.codec_id, -1), c.codec_id.hex())
+        kinds = {"AES" if c.codec_id == AES_ID
+                 else CODER_NAME.get(CODER_KIND.get(c.codec_id, -1), c.codec_id.hex())
                  for folder in self.folders for c in folder.coders}
         if kinds:
             label += " (" + ", ".join(sorted(kinds)) + ")"

@@ -160,6 +160,16 @@ class TestZipCrypto(unittest.TestCase):
         result = cracker.crack(["nope", "123"], total=2, quiet=True)
         self.assertEqual(result.password, "123")
 
+    def test_engine_accepts_trace(self):
+        """The CPU crack path passes trace=; ZipCryptoEngine must honour it."""
+        entry = self.archive.zipcrypto_target()
+        cracker = zipcrypto.ZipCryptoEngine(entry.header12, entry.check_byte, threads=2,
+                                            entry=entry, path=ZIP)
+        seen = []
+        result = cracker.crack(["nope", "123"], total=2, quiet=True, trace=seen.append)
+        self.assertEqual(result.password, "123")
+        self.assertIn("nope", seen)
+
 
 class TestZipAes(unittest.TestCase):
     @classmethod
